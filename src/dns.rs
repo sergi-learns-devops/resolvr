@@ -274,7 +274,10 @@ pub fn parse_ip(s: &str) -> Result<Ipv4Addr, String> {
         .trim()
         .parse()
         .map_err(|_| format!("'{}' no es una IPv4 válida", s.trim()))?;
-    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240 {
+    let o = ip.octets();
+    // 0.0.0.0, broadcast, multicast, 240/4 reservado y link-local APIPA.
+    // El loopback se permite a propósito: un resolver local escucha en 127.0.0.1.
+    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || o[0] >= 240 || (o[0] == 169 && o[1] == 254) {
         return Err(format!("'{ip}' no es utilizable como servidor DNS"));
     }
     Ok(ip)
@@ -379,6 +382,18 @@ mod tests {
             dns: vec![],
             manual: false,
         }
+    }
+
+    #[test]
+    fn rechaza_link_local_y_permite_loopback() {
+        // Link-local (169.254.0.0/16) nunca es un servidor DNS útil.
+        assert!(parse_ip("169.254.1.1").is_err());
+        assert!(parse_ip("169.254.0.1").is_err());
+        // Fuera del rango link-local sigue siendo válido.
+        assert!(parse_ip("169.253.0.1").is_ok());
+        // Loopback se permite a propósito: un resolver local (Pi-hole,
+        // unbound) escucha en 127.0.0.1.
+        assert!(parse_ip("127.0.0.1").is_ok());
     }
 
     #[test]

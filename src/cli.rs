@@ -38,26 +38,97 @@ pub enum Command {
     },
 }
 
+const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
+const CP_UTF8: u32 = 65001;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetStdHandle(which: u32) -> isize;
+    fn GetConsoleMode(handle: isize, mode: *mut u32) -> i32;
+    fn SetConsoleOutputCP(cp: u32) -> i32;
+}
+
+/// La consola de Windows usa por defecto la code page OEM, pero Rust escribe
+/// UTF-8: sin esto los acentos y los guiones largos salen como mojibake.
+/// Solo se ajusta cuando stdout es realmente una consola; con una tubería o un
+/// archivo el handle no es de consola y no hay code page que cambiar.
+fn enable_utf8_console() {
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode: u32 = 0;
+        if handle != 0 && handle != -1isize && GetConsoleMode(handle, &mut mode) != 0 {
+            SetConsoleOutputCP(CP_UTF8);
+        }
+    }
+}
+
+/// Neutraliza caracteres de control en texto que viene del sistema.
+///
+/// Nombres, descripciones y estados de adaptador los escribe el driver: un
+/// adaptador con secuencias ANSI en el nombre podría borrar la pantalla o
+/// falsificar mensajes en la terminal del usuario.
+fn safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn print_adapter(a: &Adapter) {
-    println!("{} [{}] - {}", a.name, a.status, a.description);
+    println!("{} [{}] - {}", safe(&a.name), safe(&a.status), safe(&a.description));
     println!("  Modo: {}", a.mode_label());
-    match a.dns.as_slice() {
+    let dns: Vec<String> = a.dns.iter().map(|d| safe(d)).collect();
+    match dns.as_slice() {
         [] => println!("  DNS:  (ninguno)"),
         [p] => println!("  DNS:  primario {p}"),
         [p, rest @ ..] => println!("  DNS:  primario {p}, secundario {}", rest.join(", ")),
     }
 }
 
+/// Resuelve `--adapter`: nombre exacto (sin distinguir mayúsculas) o índice de
+/// interfaz.
+///
+/// Los nombres de adaptador no son únicos en Windows. Antes se tomaba el
+/// primero en silencio, es decir se podía aplicar el DNS al adaptador
+/// equivocado; ahora un nombre duplicado es un error que pide el índice.
+fn select_target(list: &[Adapter], spec: &str) -> Result<Adapter, String> {
+    let wanted = spec.trim().to_lowercase();
+    let mut matches = list.iter().filter(|a| a.name.to_lowercase() == wanted);
+    match (matches.next(), matches.next()) {
+        (Some(a), None) => return Ok(a.clone()),
+        (Some(_), Some(_)) => {
+            let indices: Vec<String> = list
+                .iter()
+                .filter(|a| a.name.to_lowercase() == wanted)
+                .map(|a| a.if_index.to_string())
+                .collect();
+            return Err(format!(
+                "Hay varios adaptadores llamados '{}'. Usa el índice: -i {}",
+                safe(spec.trim()),
+                indices.join(" | -i ")
+            ));
+        }
+        _ => {}
+    }
+    if let Ok(ix) = spec.trim().parse::<u32>() {
+        return list
+            .iter()
+            .find(|a| a.if_index == ix)
+            .cloned()
+            .ok_or_else(|| format!("No hay ningún adaptador con índice {ix}. Usa 'adapters' para ver la lista."));
+    }
+    Err(format!("Adaptador '{}' no encontrado. Usa 'adapters' para ver la lista.", safe(spec.trim())))
+}
+
 fn targets(adapter: Option<String>) -> Result<Vec<Adapter>, String> {
     let all = dns::list_adapters()?;
     match adapter {
-        Some(name) => {
-            let wanted = name.to_lowercase();
-            all.into_iter()
-                .find(|a| a.name.to_lowercase() == wanted)
-                .map(|a| vec![a])
-                .ok_or_else(|| format!("Adaptador '{name}' no encontrado. Usa 'adapters' para ver la lista."))
-        }
+        Some(spec) => select_target(&all, &spec).map(|a| vec![a]),
         None => {
             let v: Vec<Adapter> = all.into_iter().filter(|a| a.is_up() && a.hardware).collect();
             if v.is_empty() {
@@ -74,10 +145,10 @@ fn apply_all(adapters: Vec<Adapter>, ok_msg: &str, op: impl Fn(u32) -> Result<()
     let mut failed = 0;
     for a in &adapters {
         match op(a.if_index) {
-            Ok(()) => println!("{ok_msg} en '{}'.", a.name),
+            Ok(()) => println!("{ok_msg} en '{}'.", safe(&a.name)),
             Err(e) => {
                 failed += 1;
-                eprintln!("Error en '{}': {e}", a.name);
+                eprintln!("Error en '{}': {e}", safe(&a.name));
             }
         }
     }
@@ -85,6 +156,7 @@ fn apply_all(adapters: Vec<Adapter>, ok_msg: &str, op: impl Fn(u32) -> Result<()
 }
 
 pub fn run(cli: Cli) -> Result<(), String> {
+    enable_utf8_console();
     match cli.command {
         Command::Show { all } => {
             let list: Vec<Adapter> = dns::list_adapters()?.into_iter().filter(|a| all || (a.is_up() && a.hardware)).collect();
@@ -99,12 +171,17 @@ pub fn run(cli: Cli) -> Result<(), String> {
                 println!("No se encontraron adaptadores de red.");
                 return Ok(());
             }
-            let w = list.iter().map(|a| a.name.chars().count()).max().unwrap_or(0).max(8);
+            let w = list.iter().map(|a| safe(&a.name).chars().count()).max().unwrap_or(0).max(8);
             println!("{:<w$}  {:<13} {:<8} {:<18} DNS", "Nombre", "Estado", "Tipo", "Modo");
             for a in &list {
+                let dns: Vec<String> = a.dns.iter().map(|d| safe(d)).collect();
                 println!(
                     "{:<w$}  {:<13} {:<8} {:<18} {}",
-                    a.name, a.status, a.kind_label(), a.mode_label(), a.dns.join(", ")
+                    safe(&a.name),
+                    safe(&a.status),
+                    a.kind_label(),
+                    a.mode_label(),
+                    dns.join(", ")
                 );
             }
         }
@@ -138,6 +215,18 @@ pub fn run(cli: Cli) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn adapter(name: &str, if_index: u32) -> Adapter {
+        Adapter {
+            name: name.into(),
+            if_index,
+            status: "Up".into(),
+            description: "desc".into(),
+            hardware: true,
+            dns: vec![],
+            manual: false,
+        }
+    }
+
     #[test]
     fn parsea_argumentos() {
         assert!(Cli::try_parse_from(["x", "set", "google"]).is_ok());
@@ -145,5 +234,38 @@ mod tests {
         assert!(Cli::try_parse_from(["x", "reset"]).is_ok());
         assert!(Cli::try_parse_from(["x", "adapters"]).is_ok());
         assert!(Cli::try_parse_from(["x", "set"]).is_err());
+    }
+
+    #[test]
+    fn select_target_por_nombre_o_por_indice() {
+        let list = vec![adapter("Wi-Fi", 7), adapter("Ethernet", 9)];
+        assert_eq!(select_target(&list, "wi-fi").unwrap().if_index, 7);
+        // Un índice desambigua cuando el nombre no alcanza.
+        assert_eq!(select_target(&list, " 9 ").unwrap().name, "Ethernet");
+
+        let e = select_target(&list, "3").unwrap_err();
+        assert!(e.contains("índice 3"), "{e}");
+        let e = select_target(&list, "nope").unwrap_err();
+        assert!(e.contains("no encontrado"), "{e}");
+    }
+
+    #[test]
+    fn select_target_rechaza_nombres_duplicados() {
+        // Windows permite dos adaptadores con el mismo nombre: elegir el
+        // primero en silencio aplica el DNS al adaptador equivocado.
+        let list = vec![adapter("Wi-Fi", 7), adapter("Wi-Fi", 9)];
+        let e = select_target(&list, "Wi-Fi").unwrap_err();
+        assert!(e.contains("varios"), "{e}");
+        assert!(e.contains('7') && e.contains('9'), "{e}");
+    }
+
+    #[test]
+    fn safe_neutraliza_caracteres_de_control() {
+        assert_eq!(safe("Wi-Fi"), "Wi-Fi");
+        // Un nombre con escapes ANSI no debe poder manipular la terminal.
+        let esc = safe("\u{1b}[2JWi-Fi");
+        assert!(!esc.contains('\u{1b}'), "{esc}");
+        assert!(esc.contains("\\u{1b}"), "{esc}");
+        assert_eq!(safe("a\tb"), "a\\u{9}b");
     }
 }

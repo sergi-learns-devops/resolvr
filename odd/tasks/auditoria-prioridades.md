@@ -19,8 +19,26 @@ Feature branch: `fix/auditoria-prioridades`. Base: `master` @ d513549.
 - **T4** → S4 | `src/gui.rs`: `in_flight: usize` + `busy()`; `catch_unwind` en el hilo con `Event::Failed` para que un panic nunca deje la UI colgada. Route: inline. Commit C2. **Hecho** (C1).
 - **T5** → S3 | `src/gui.rs`: el hilo de escritura re-consulta adaptadores y pasa por `verify_target` antes de `set_dns`/`reset_dns`. Route: inline. Commit C2. **Hecho** (C1).
 - **T6** → S5, S6 | Suite completa (`cargo test`), `cargo check --all-targets`, `cargo clippy`. Route: inline. Sin commit. **Hecho**: 12/12 tests, check y clippy sin warnings, GUI 6 s sin caerse, `show` exit 0, `reset`/`set` exit 1 con el mensaje amable.
+- **T7** → S7 | `src/cli.rs`: `safe()` neutraliza caracteres de control; se aplica en `print_adapter`, tabla de `adapters` y mensajes de `apply_all`. +1 test. **Hecho.**
+- **T8** → S8 | `src/cli.rs`: `select_target()` por nombre o índice, duplicados → error con los índices. +2 tests. **Hecho.**
+- **T9** → S9 | `src/dns.rs`: link-local en `parse_ip`; README preciso. +1 test. **Hecho.**
+- **T10** → S7 | `src/cli.rs`: `enable_utf8_console()` (`SetConsoleOutputCP(65001)` sólo si stdout es consola, vía `GetConsoleMode`). **Hecho, sin prueba automatizable.**
+- **T11** → S10 | `src/gui.rs` + README: aviso sobre DNS IPv6 manuales al restaurar. **Hecho.**
 
-Fuera de alcance (pedido explícito de priorizar): #4 (`--if-index` en la CLI), #7-#15 (clasificación `Manual`, IPv6 en reset, ANSI, UTF-8 de consola, parpadeo de consola, timeouts) y #16 (cobertura de GUI/scripts PowerShell más allá de lo que agregan T1-T5).
+- **S7** — Pedido del usuario, verbatim: "sigue con la corrección de errores y vulnerabilidades del código del directorio actual". Aplicado a los hallazgos abiertos: el texto que viene del sistema (nombre, descripción, estado y DNS de adaptador, escritos por el driver) se neutraliza antes de imprimirse, de modo que un carácter de control no llegue crudo a la terminal (#10).
+- **S8** — `-i`/`--adapter` acepta nombre exacto o índice de interfaz; dos adaptadores con el mismo nombre producen error que pide el índice, en vez de tomar el primero en silencio (#4).
+- **S9** — Se rechaza link-local `169.254.0.0/16` como DNS; el loopback `127.0.0.1` se sigue aceptando a propósito (resolver local) y el README lo dice con precisión (#9).
+- **S10** — La GUI avisa que restaurar borra también los DNS IPv6 manuales; el comportamiento del comando no cambia, porque está documentado como contrato (#8).
+- **S11** — Restricción de regresión: ninguna de las 12 pruebas previas se modifica; se agregan pruebas nuevas para S7, S8 y S9.
+
+## No se cambia (con motivo)
+
+- **#7** `Manual = [bool]$ns`: distinguir "clave ausente" de "clave vacía" es ambiguo y cambiaría la clasificación del caso común. Queda como limitación conocida.
+- **#9 (código)** rechazar loopback: rompería un uso legítimo (Pi-hole/unbound local). Se corrige la documentación, no la regla.
+- **#11** parpadeo de consola: arreglarlo requiere segundo binario o relanzador desacoplado; es un cambio de diseño, no un fix.
+- **#13** timeout de 30 s por adaptador: es lentitud correcta, no un bug; batchear en un solo script complica el reporte por adaptador.
+- **#14** join de hilos lectores en timeout: valor sólo de diagnóstico y sin prueba posible sin alargar la suite.
+- **#15** `set_width(available_width())` en `card`: no hay reproducción visual; cambiarlo a ciegas es adivinar.
 
 ## Log
 
@@ -34,3 +52,6 @@ Fuera de alcance (pedido explícito de priorizar): #4 (`--if-index` en la CLI), 
 - **L8** — Verificación independiente **no disponible**: los subagentes `gentle-ai-explore` y `gentle-ai-verify` fallan con error de autenticación del proveedor en esta sesión. `gentle-ai-verify` quedó admitido con `Risk: item 2` pero la ejecución falló igual. No se reintentó.
 - **L9** — Review nativo RDD: `assess` → `reviewDue: true` (`high_risk`), candidato `base-diff` d513549..2c7f785. `gentle_review_run` **bloqueado por configuración**: `review-risk` no tiene modelo asignado en el routing ("no model is configured for review-risk"). Lineage `review-f118de00d133b2b0`. Requiere que el usuario asigne modelos a `review-risk`, `review-resilience`, `review-reliability`; sin eso no hay review y no se entrega como revisado. `automatic_retry: false`.
 - **L10** — S6 sigue sin cubrir: el caso de token filtrado por UAC (miembro de Administradores sin elevar) necesita una sesión real de ese tipo. Lo verificado es que el guard no rompe, no cuelga y se niega correctamente en un shell no elevado.
+- **L11** — Pedido del usuario, verbatim: "sigue con la corrección de errores y vulnerabilidades del código del directorio actual". Se reabre la feature para los hallazgos abiertos: S7-S11 y T7-T11.
+- **L12** — Evidencia L11: `cargo test --offline` → **16/16** ok (antes 12); `cargo clippy --all-targets` y `cargo build` sin warnings; `resolv adapters` exit 0 con acentos correctos y nombre largo alineado; `resolv show` exit 0. El camino de error de `select_target` con `-i 999` no se pudo observar de punta a punta porque el guard de admin corta antes en un shell no elevado: lo cubre el test unitario.
+- **L13** — Diagnóstico de la configuración de agentes (a pedido del usuario, lectura autorizada): `config\gentle-ai\models.json` no existe, `~/.gentle-shell/agent/models-store.json` es `{}`, ningún frontmatter declara `model:` y `settings.json` no trae default. Sesión principal: `nan`/`deepseek-v4-flash`, sin keys estándar en el entorno. Los reviewers fallan por routing ausente (config-invalid, 0 reviewers preparados), no por credencial; `auth.json` no se leyó (bloqueado por política de seguridad).

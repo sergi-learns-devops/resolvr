@@ -295,6 +295,13 @@ impl eframe::App for App {
                             ui.label(RichText::new("(requiere administrador)").color(p.text_muted));
                         }
                     });
+                    // Restaurar usa -ResetServerAddresses sin -AddressFamily: borra
+                    // también los DNS IPv6 manuales, y conviene decirlo antes.
+                    ui.label(
+                        RichText::new("Restaurar también borra los DNS IPv6 manuales del adaptador.")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
                     if let Some((is_err, text)) = &self.message {
                         let color = if *is_err { p.err } else { p.ok };
                         ui.label(RichText::new(text).color(color));
