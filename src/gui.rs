@@ -8,6 +8,9 @@ enum Event {
     Adapters(Result<Vec<Adapter>, String>),
     Applied(Result<(), String>, String),
     Relaunched(Result<(), String>),
+    /// El trabajo en segundo plano terminó de forma inesperada (pánico).
+    /// Existe para que la UI nunca quede esperando un evento que no llegará.
+    Failed(String),
 }
 
 enum Action {
@@ -19,12 +22,16 @@ enum Action {
 
 struct App {
     adapters: Vec<Adapter>,
-    selected: usize,
+    /// `if_index` del adaptador elegido, nunca la posición en la lista:
+    /// Windows recicla índices y el orden cambia al recargar.
+    selected: Option<u32>,
     primary: String,
     secondary: String,
     admin: bool,
     show_all: bool,
-    busy: bool,
+    /// Operaciones en segundo plano en vuelo. Es un contador, no un flag:
+    /// recargar la lista mientras otra operación sigue pendiente es normal.
+    in_flight: usize,
     message: Option<(bool, String)>, // (es_error, texto)
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -36,12 +43,12 @@ impl App {
         let (tx, rx) = channel();
         let mut app = App {
             adapters: vec![],
-            selected: 0,
+            selected: None,
             primary: String::new(),
             secondary: String::new(),
             admin: dns::is_admin(),
             show_all: false,
-            busy: false,
+            in_flight: 0,
             message: None,
             tx,
             rx,
@@ -51,13 +58,17 @@ impl App {
     }
 
     fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Event + Send + 'static) {
-        self.busy = true;
+        self.in_flight += 1;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            let _ = tx.send(run_guarded(job));
             ctx.request_repaint();
         });
+    }
+
+    fn busy(&self) -> bool {
+        self.in_flight > 0
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
@@ -65,11 +76,15 @@ impl App {
     }
 
     fn current(&self) -> Option<&Adapter> {
-        self.adapters.get(self.selected)
+        let ix = self.selected?;
+        self.adapters.iter().find(|a| a.if_index == ix)
     }
 
     fn apply_custom(&mut self, ctx: &egui::Context) {
-        let Some(a) = self.current().cloned() else { return };
+        let Some(a) = self.current().cloned() else {
+            self.message = Some((true, "Elige un adaptador antes de aplicar DNS.".into()));
+            return;
+        };
         if self.primary.trim().is_empty() {
             self.message = Some((true, "Introduce un DNS primario.".into()));
             return;
@@ -84,8 +99,10 @@ impl App {
         match parsed {
             Ok((p, s)) => {
                 self.message = None;
+                let (idx, name) = (a.if_index, a.name);
                 self.spawn(ctx, move || {
-                    Event::Applied(dns::set_dns(a.if_index, p, s), format!("DNS actualizados en '{}'.", a.name))
+                    let ok = format!("DNS actualizados en '{name}'.");
+                    Event::Applied(apply_verified(idx, &name, |i| dns::set_dns(i, p, s)), ok)
                 });
             }
             Err(e) => self.message = Some((true, e)),
@@ -93,25 +110,29 @@ impl App {
     }
 
     fn apply_default(&mut self, ctx: &egui::Context) {
-        let Some(a) = self.current().cloned() else { return };
+        let Some(a) = self.current().cloned() else {
+            self.message = Some((true, "Elige un adaptador antes de restaurar.".into()));
+            return;
+        };
         self.message = None;
+        let (idx, name) = (a.if_index, a.name);
         self.spawn(ctx, move || {
-            Event::Applied(dns::reset_dns(a.if_index), format!("DNS restaurados a automático en '{}'.", a.name))
+            let ok = format!("DNS restaurados a automático en '{name}'.");
+            Event::Applied(apply_verified(idx, &name, dns::reset_dns), ok)
         });
     }
 
     /// Procesa los resultados pendientes de los hilos de trabajo.
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.rx.try_recv() {
-            self.busy = false;
+            self.in_flight = self.in_flight.saturating_sub(1);
             match ev {
                 Event::Adapters(Ok(list)) => {
-                    let prev = self.current().map(|a| a.if_index);
+                    let prev = self.selected;
                     self.adapters = list;
-                    self.selected = prev
-                        .and_then(|i| self.adapters.iter().position(|a| a.if_index == i))
-                        .or_else(|| self.adapters.iter().position(|a| a.is_up() && a.hardware))
-                        .unwrap_or(0);
+                    // La elevación puede cambiar entre recargas (relanzado como admin).
+                    self.admin = dns::is_admin();
+                    self.selected = resolve_selection(&self.adapters, prev);
                 }
                 Event::Adapters(Err(e)) => {
                     let prefix = match &self.message {
@@ -127,9 +148,43 @@ impl App {
                 Event::Applied(Err(e), _) => self.message = Some((true, e)),
                 Event::Relaunched(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Event::Relaunched(Err(e)) => self.message = Some((true, e)),
+                Event::Failed(e) => self.message = Some((true, e)),
             }
         }
     }
+}
+
+/// Ejecuta el trabajo del hilo y convierte un pánico en un evento de error.
+///
+/// Sin esto, un pánico dejaría `in_flight` incrementado para siempre: la
+/// interfaz quedaría con todos los controles deshabilitados y el spinner
+/// girando, sin forma de recuperarse salvo cerrar la aplicación.
+fn run_guarded(job: impl FnOnce() -> Event) -> Event {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(ev) => ev,
+        Err(_) => Event::Failed("La operación falló inesperadamente. Actualiza la lista y reintenta.".into()),
+    }
+}
+
+/// Qué adaptador queda seleccionado después de recargar la lista.
+///
+/// Se conserva el elegido solo si su `if_index` sigue existiendo: si el
+/// adaptador desapareció, el índice puede pertenecer ahora a otro equipo.
+fn resolve_selection(list: &[Adapter], prev: Option<u32>) -> Option<u32> {
+    prev.filter(|ix| list.iter().any(|a| a.if_index == *ix))
+        .or_else(|| list.iter().find(|a| a.is_up() && a.hardware).map(|a| a.if_index))
+        .or_else(|| list.first().map(|a| a.if_index))
+}
+
+/// Relee los adaptadores y revalida la identidad del elegido antes de escribir.
+///
+/// La escritura puede ejecutarse hasta 30 s después de la lectura de la lista;
+/// sin esta revalidación el DNS termina en el adaptador que hoy ocupa ese
+/// índice, no en el que el usuario eligió.
+fn apply_verified(if_index: u32, expected_name: &str, op: impl FnOnce(u32) -> Result<(), String>) -> Result<(), String> {
+    let list = dns::list_adapters()?;
+    dns::verify_target(&list, if_index, expected_name)?;
+    op(if_index)
 }
 
 impl eframe::App for App {
@@ -154,7 +209,7 @@ impl eframe::App for App {
                 if !self.admin {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Sin permisos de administrador: no se podrán aplicar cambios.").color(p.warn));
-                        if ui.add_enabled(!self.busy, egui::Button::new("Reiniciar como administrador")).clicked() {
+                        if ui.add_enabled(!self.busy(), egui::Button::new("Reiniciar como administrador")).clicked() {
                             action = Some(Action::Relaunch);
                         }
                     });
@@ -164,18 +219,24 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         let label = self.current().map(|a| a.name.clone()).unwrap_or_else(|| "—".into());
                         let show_all = self.show_all;
+                        let chosen = self.selected;
+                        // Se edita una copia y se aplica al final: mutar `selected`
+                        // dentro del bucle cambia el filtro que decide qué
+                        // elementos se dibujan, a mitad del render.
+                        let mut pick = chosen;
                         egui::ComboBox::from_id_salt("adapter").selected_text(label).show_ui(ui, |ui| {
-                            for (i, a) in self.adapters.iter().enumerate() {
-                                if show_all || (a.is_up() && a.hardware) || i == self.selected {
-                                    ui.selectable_value(&mut self.selected, i, format!("{} [{}, {}]", a.name, a.status, a.kind_label()));
+                            for a in &self.adapters {
+                                if show_all || (a.is_up() && a.hardware) || Some(a.if_index) == chosen {
+                                    ui.selectable_value(&mut pick, Some(a.if_index), format!("{} [{}, {}]", a.name, a.status, a.kind_label()));
                                 }
                             }
                         });
+                        self.selected = pick;
                         ui.checkbox(&mut self.show_all, "Mostrar todos");
-                        if ui.add_enabled(!self.busy, egui::Button::new("Actualizar")).clicked() {
+                        if ui.add_enabled(!self.busy(), egui::Button::new("Actualizar")).clicked() {
                             action = Some(Action::Refresh);
                         }
-                        if self.busy {
+                        if self.busy() {
                             ui.spinner();
                         }
                     });
@@ -220,7 +281,7 @@ impl eframe::App for App {
                         ui.add(egui::TextEdit::singleline(&mut self.secondary).font(egui::TextStyle::Monospace).desired_width(240.0));
                         ui.end_row();
                     });
-                    let can_apply = self.admin && !self.busy && !self.adapters.is_empty();
+                    let can_apply = self.admin && !self.busy() && !self.adapters.is_empty();
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(can_apply, |ui| {
                             if ui.button("Aplicar DNS").clicked() {
@@ -247,9 +308,10 @@ impl eframe::App for App {
                         }
                         ui.end_row();
                         let mut pick = None;
-                        for (i, a) in self.adapters.iter().enumerate() {
-                            if ui.selectable_label(i == self.selected, &a.name).clicked() {
-                                pick = Some(i);
+                        let chosen = self.selected;
+                        for a in &self.adapters {
+                            if ui.selectable_label(Some(a.if_index) == chosen, &a.name).clicked() {
+                                pick = Some(a.if_index);
                             }
                             ui.label(&a.status);
                             ui.label(a.kind_label());
@@ -257,8 +319,8 @@ impl eframe::App for App {
                             ui.label(RichText::new(a.dns.join(", ")).monospace());
                             ui.end_row();
                         }
-                        if let Some(i) = pick {
-                            self.selected = i;
+                        if let Some(ix) = pick {
+                            self.selected = Some(ix);
                         }
                     });
                 });
@@ -275,11 +337,67 @@ impl eframe::App for App {
     }
 }
 
-pub fn run() -> Result<(), String> {
-    let options = eframe::NativeOptions {
+pub fn run() -> Result<(), String> {    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native("Resolv", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(name: &str, if_index: u32, up: bool, hardware: bool) -> Adapter {
+        Adapter {
+            name: name.into(),
+            if_index,
+            status: if up { "Up".into() } else { "Down".into() },
+            description: "desc".into(),
+            hardware,
+            dns: vec![],
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn run_guarded_convierte_un_panico_en_evento_de_error() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let ev = run_guarded(|| panic!("falla simulada"));
+        std::panic::set_hook(prev);
+        match ev {
+            Event::Failed(m) => assert!(m.contains("falló inesperadamente"), "{m}"),
+            _ => panic!("se esperaba Event::Failed"),
+        }
+    }
+
+    #[test]
+    fn run_guarded_devuelve_el_evento_normal() {
+        match run_guarded(|| Event::Applied(Ok(()), "ok".into())) {
+            Event::Applied(Ok(()), m) => assert_eq!(m, "ok"),
+            _ => panic!("se esperaba Event::Applied(Ok)"),
+        }
+    }
+
+    #[test]
+    fn resolve_selection_conserva_el_indice_elegido() {
+        let list = vec![adapter("Wi-Fi", 7, true, true), adapter("Ethernet", 9, true, true)];
+        assert_eq!(resolve_selection(&list, Some(9)), Some(9));
+    }
+
+    #[test]
+    fn resolve_selection_descarta_un_indice_que_desaparecio() {
+        let list = vec![adapter("VPN", 3, false, false), adapter("Wi-Fi", 7, true, true)];
+        // El índice 11 ya no existe: no se puede quedar apuntando a él.
+        assert_eq!(resolve_selection(&list, Some(11)), Some(7));
+    }
+
+    #[test]
+    fn resolve_selection_cae_al_primero_si_no_hay_fisico_activo() {
+        let list = vec![adapter("VPN", 3, false, false), adapter("Wi-Fi", 7, false, true)];
+        assert_eq!(resolve_selection(&list, None), Some(3));
+        assert_eq!(resolve_selection(&[], None), None);
+    }
 }

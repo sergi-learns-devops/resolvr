@@ -9,7 +9,7 @@
 //! - Los adaptadores se identifican por índice (no por nombre/comodín).
 
 use serde::{Deserialize, Deserializer};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{OsStr, OsString, c_void};
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -22,15 +22,33 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PS_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ERR_LEN: usize = 300;
 
+/// `TOKEN_QUERY`: permiso mínimo para leer información del token.
+const TOKEN_QUERY: u32 = 0x0008;
+/// `TokenElevation` dentro del enum `TOKEN_INFORMATION_CLASS`.
+const TOKEN_ELEVATION_CLASS: i32 = 20;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
+    fn GetCurrentProcess() -> isize;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
+    fn GetTokenInformation(token: isize, class: i32, info: *mut c_void, len: u32, ret_len: *mut u32) -> i32;
 }
 
 #[link(name = "shell32")]
 unsafe extern "system" {
-    fn IsUserAnAdmin() -> i32;
     fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+}
+
+/// Contenido de `TokenElevation`: un único `DWORD`.
+#[repr(C)]
+struct TokenElevationInfo {
+    token_is_elevated: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -204,8 +222,50 @@ ConvertTo-Json -InputObject $r -Compress -Depth 3
     parse_adapters(&powershell(script, &[])?)
 }
 
+/// `true` solo si el proceso corre con un token **elevado**.
+///
+/// Se consulta `TokenElevation` en vez de `IsUserAnAdmin`, que mide la
+/// pertenencia al grupo Administradores: en un token filtrado por UAC (miembro
+/// del grupo sin elevar) devuelve `true`, con lo que la aplicación intentaría
+/// escribir el registro sin permiso y el usuario vería el error crudo de
+/// PowerShell en lugar del aviso de permisos.
 pub fn is_admin() -> bool {
-    unsafe { IsUserAnAdmin() != 0 }
+    unsafe {
+        let mut token: isize = 0;
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut info = TokenElevationInfo { token_is_elevated: 0 };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            std::ptr::addr_of_mut!(info).cast::<c_void>(),
+            std::mem::size_of::<TokenElevationInfo>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && info.token_is_elevated != 0
+    }
+}
+
+/// Revalida que `if_index` siga siendo el adaptador que el usuario eligió.
+///
+/// Windows recicla los índices de interfaz: entre que la GUI lee la lista y que
+/// PowerShell aplica el cambio pueden pasar segundos, y el mismo índice puede
+/// pasar a pertenecer a otro adaptador (USB desconectado, VPN caída, etc.).
+/// Escribir sin revalidar deja el DNS nuevo en el adaptador equivocado.
+pub fn verify_target<'a>(list: &'a [Adapter], if_index: u32, expected_name: &str) -> Result<&'a Adapter, String> {
+    match list.iter().find(|a| a.if_index == if_index) {
+        None => Err(format!(
+            "El adaptador '{expected_name}' ya no está disponible; actualiza la lista y reintenta."
+        )),
+        Some(a) if a.name == expected_name => Ok(a),
+        Some(a) => Err(format!(
+            "El índice {if_index} ahora corresponde a '{}', no a '{expected_name}'; no se aplicó ningún cambio.",
+            a.name
+        )),
+    }
 }
 
 /// Valida una IPv4 usable como servidor DNS.
@@ -307,6 +367,39 @@ mod tests {
         assert_eq!(v[0].dns, vec!["1.1.1.1"]);
         assert!(v[1].dns.is_empty());
         assert!(parse_adapters("\u{feff}[]").unwrap().is_empty());
+    }
+
+    fn adapter(name: &str, if_index: u32) -> Adapter {
+        Adapter {
+            name: name.into(),
+            if_index,
+            status: "Up".into(),
+            description: "desc".into(),
+            hardware: true,
+            dns: vec![],
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn verify_target_revalida_identidad() {
+        let list = vec![adapter("Wi-Fi", 7), adapter("Ethernet", 9)];
+        assert_eq!(verify_target(&list, 7, "Wi-Fi").unwrap().name, "Wi-Fi");
+
+        // El adaptador desapareció entre la lectura y la escritura.
+        let e = verify_target(&list, 11, "Wi-Fi").unwrap_err();
+        assert!(e.contains("ya no está disponible"), "{e}");
+
+        // El índice fue reciclado por otro adaptador.
+        let e = verify_target(&list, 7, "Ethernet").unwrap_err();
+        assert!(e.contains("Ethernet") && e.contains("no se aplicó ningún cambio"), "{e}");
+
+        assert!(verify_target(&[], 7, "Wi-Fi").is_err());
+    }
+
+    #[test]
+    fn is_admin_consulta_el_token_sin_paniquear() {
+        assert_eq!(is_admin(), is_admin());
     }
 
     #[test]

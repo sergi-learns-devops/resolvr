@@ -1,0 +1,31 @@
+# Fix audit findings (elevation guard, adapter identity, UI busy state)
+
+Feature branch: `fix/auditoria-prioridades`. Base: `master` @ d513549.
+
+## Specs
+
+- **S1** — User authorization, verbatim: "si, aplica los cambios que priorizas"
+- **S2** — Approved priority #1, verbatim from the proposal the user accepted: "#1 (elevación real)". Conexión con el hallazgo 1: `IsUserAnAdmin()` está deprecada y mide membresía de grupo, no elevación. Con token filtrado por UAC puede devolver `true`: el mensaje amable de `require_admin()` nunca aparece (ves el "access denied" crudo de PowerShell) y la GUI nunca muestra el cartel "Sin permisos" ni el botón de reinicio. Fix: `GetTokenInformation(TokenElevation)` o `CheckTokenMembership` sobre el token vinculado.
+- **S3** — Approved priority #2/#3, verbatim: "#2/#3 (escritura al adaptador equivocado)". Hallazgo 2: la selección es por posición (`usize`), no por `if_index`; en `apply_custom` se clona el adapter y el `Set-DnsClientServerAddress` corre hasta 30 s después, así que si Windows reusa el índice el DNS se aplica al adaptador equivocado. Hallazgo 3: `self.selected` se muta dentro del mismo loop que evalúa `i == self.selected` para filtrar el desplegable.
+- **S4** — Approved priority #5, verbatim: "#5 (UI colgada)". Hallazgo 5: `spawn()` pone `busy = true` y solo un `Event` lo libera; no se guarda `JoinHandle` ni hay `catch_unwind`. Un panic del hilo deja la app con todos los botones deshabilitados y el spinner girando para siempre. Incluye el hallazgo 6 (contabilidad de operaciones en vuelo), que es el mismo mecanismo.
+- **S5** — Restricción de regresión (derivada de S2-S4, no requisito nuevo): ningún contrato existente cambia. Se conservan los subcomandos, flags y textos de la CLI (`show`, `show --all`, `adapters`, `profiles`, `set`, `reset`, `-i/--adapter`), las reglas de `parse_ip`, los perfiles y las 5 pruebas actuales. Sin dependencias nuevas: solo APIs de Windows ya linkeadas o `kernel32`/`advapi32`.
+- **S6** — Restricción de verificación: el fix de elevación (S2) no se puede probar en esta sesión, porque requiere una sesión **no elevada de un miembro del grupo Administradores**. Lo verificable es que el camino de "sin permisos" se ejerce y que el chequeo no rompe ni cuelga; el caso filtrado queda declarado como no cubierto.
+
+## Tasks
+
+- **T1** → S2, S5 | `src/dns.rs`: reemplazar `IsUserAnAdmin` por `GetTokenInformation(TokenElevation)` sobre el token del proceso. Route: inline. Commit C1.
+- **T2** → S3, S5 | `src/dns.rs`: `verify_target(&[Adapter], if_index, nombre_esperado) -> Result<&Adapter, String>`, pura y testeable, que revalida identidad antes de escribir. Route: inline. Commit C1.
+- **T3** → S3 | `src/gui.rs`: selección por `if_index` (`Option<u32>`) en vez de posición; desplegable y tabla sin mutar el filtro en vuelo. Route: inline. Commit C2.
+- **T4** → S4 | `src/gui.rs`: `in_flight: usize` + `busy()`; `catch_unwind` en el hilo con `Event::Failed` para que un panic nunca deje la UI colgada. Route: inline. Commit C2.
+- **T5** → S3 | `src/gui.rs`: el hilo de escritura re-consulta adaptadores y pasa por `verify_target` antes de `set_dns`/`reset_dns`. Route: inline. Commit C2.
+- **T6** → S5, S6 | Suite completa (`cargo test`), `cargo check --all-targets`, `cargo clippy`. Route: inline. Sin commit.
+
+Fuera de alcance (pedido explícito de priorizar): #4 (`--if-index` en la CLI), #7-#15 (clasificación `Manual`, IPv6 en reset, ANSI, UTF-8 de consola, parpadeo de consola, timeouts) y #16 (cobertura de GUI/scripts PowerShell más allá de lo que agregan T1-T5).
+
+## Log
+
+- **L1** — Pedido original del usuario, verbatim: "revisa el directorio actual y audita el código en busca de vulnerabilidades o errores/bugs. Muestrame un listado al finalizar donde ver que es lo que has detectado"
+- **L2** — Resultado de la auditoría (read-only): 16 hallazgos; 5 de severidad media (#1-#5) y el resto baja. Evidencia: `cargo check --all-targets` sin warnings, `cargo test` 5/5 ok. Delegación no disponible (explorador con error de auth; verificador rechaza auditoría sin `Risk: item N`).
+- **L3** — Decisión de prioridad propuesta y aceptada: "#1 (elevación real), #2/#3 (escritura al adaptador equivocado), #5 (UI colgada), después el resto."
+- **L4** — Aprobación del usuario, verbatim: "si, aplica los cambios que priorizas"
+- **L5** — Clasificación: tarea **grande** por riesgo alto declarado (item 2 guard de permisos, item 4 concurrencia). Ruta: rama `fix/auditoria-prioridades`, tracking ODD, commits por unidad, verificación independiente con `Risk: item 2`.
