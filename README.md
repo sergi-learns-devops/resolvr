@@ -1,0 +1,76 @@
+# Resolv
+
+Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente los servidores DNS (primario y secundario) de tus adaptadores de red. Incluye interfaz gráfica y línea de comandos en un único ejecutable.
+
+## Características
+
+- Muestra la configuración DNS actual de cada adaptador (manual o automática por DHCP).
+- Permite introducir DNS propios o usar perfiles rápidos: Cloudflare, Google y Quad9.
+- Restaura los DNS por defecto (automáticos/DHCP).
+- Lista todos los adaptadores del equipo (Wi-Fi, Ethernet, virtuales…).
+- Interfaz gráfica con tema claro/oscuro que sigue al de Windows.
+
+## Requisitos
+
+- Windows 10 u 11.
+- [Rust](https://www.rust-lang.org/tools/install) para compilar.
+- **Permisos de administrador** para cambiar los DNS. Consultar no los necesita.
+
+## Compilar
+
+```powershell
+cargo build --release
+```
+
+El ejecutable queda en `target\release\resolv.exe`.
+
+## Uso
+
+### Interfaz gráfica
+
+Ejecuta `resolv.exe` sin argumentos. Elige el adaptador, escribe los DNS (o pulsa un perfil) y pulsa **Aplicar DNS**. Si no abriste la app como administrador, usa el botón **Reiniciar como administrador**.
+
+### Terminal
+
+Abre PowerShell **como administrador** para los comandos que modifican la configuración.
+
+| Comando | Descripción |
+|---|---|
+| `resolv show` | Muestra los DNS de los adaptadores físicos activos |
+| `resolv show --all` | Incluye adaptadores virtuales y desconectados |
+| `resolv adapters` | Lista todos los adaptadores con estado, tipo, modo y DNS |
+| `resolv profiles` | Lista los perfiles predefinidos |
+| `resolv set <perfil>` | Aplica un perfil: `cloudflare`, `google` o `quad9` |
+| `resolv set <primario> [secundario]` | Aplica DNS manuales (IPv4) |
+| `resolv reset` | Restaura los DNS automáticos (DHCP) |
+
+Todos los comandos que cambian la configuración aceptan `-i`/`--adapter` para elegir un adaptador concreto. Sin él, actúan sobre todos los adaptadores físicos activos.
+
+### Ejemplos
+
+```powershell
+resolv show
+resolv set cloudflare
+resolv set 1.1.1.1 1.0.0.1 -i "Wi-Fi"
+resolv reset -i "Ethernet"
+```
+
+## Perfiles
+
+| Perfil | Primario | Secundario |
+|---|---|---|
+| cloudflare | 1.1.1.1 | 1.0.0.1 |
+| google | 8.8.8.8 | 8.8.4.4 |
+| quad9 | 9.9.9.9 | 149.112.112.112 |
+
+## Notas
+
+- Solo se gestionan DNS IPv4. `reset` devuelve el adaptador a automático, lo que también borra los DNS IPv6 manuales que tuviera.
+- Se rechazan direcciones no válidas como DNS (`0.0.0.0`, broadcast, multicast, reservadas) y que el secundario sea igual al primario.
+- Internamente usa PowerShell del sistema (ruta absoluta de System32).
+
+## Tests
+
+```powershell
+cargo test
+```
