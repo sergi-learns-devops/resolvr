@@ -44,7 +44,7 @@ Abre PowerShell **como administrador** para los comandos que modifican la config
 | `resolv set <primario> [secundario]` | Aplica DNS manuales (IPv4) |
 | `resolv reset` | Restaura los DNS automáticos (DHCP) |
 
-Todos los comandos que cambian la configuración aceptan `-i`/`--adapter` para elegir un adaptador concreto. Sin él, actúan sobre todos los adaptadores físicos activos.
+Todos los comandos que cambian la configuración aceptan `-i`/`--adapter` para elegir un adaptador concreto, por nombre o por índice de interfaz. Si hay dos adaptadores con el mismo nombre, el nombre se rechaza y hay que usar el índice. Sin `-i`, actúan sobre todos los adaptadores físicos activos.
 
 ### Ejemplos
 
@@ -66,7 +66,7 @@ resolv reset -i "Ethernet"
 ## Notas
 
 - Solo se gestionan DNS IPv4. `reset` devuelve el adaptador a automático, lo que también borra los DNS IPv6 manuales que tuviera.
-- Se rechazan direcciones no válidas como DNS (`0.0.0.0`, broadcast, multicast, reservadas) y que el secundario sea igual al primario.
+- Se rechazan direcciones no válidas como DNS (`0.0.0.0`, broadcast, multicast, reservadas y link-local `169.254.0.0/16`) y que el secundario sea igual al primario. El loopback (`127.0.0.1`) se acepta a propósito, para un resolver local.
 - Internamente usa PowerShell del sistema (ruta absoluta de System32).
 
 ## Tests
