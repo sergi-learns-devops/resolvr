@@ -13,12 +13,12 @@ Feature branch: `fix/auditoria-prioridades`. Base: `master` @ d513549.
 
 ## Tasks
 
-- **T1** → S2, S5 | `src/dns.rs`: reemplazar `IsUserAnAdmin` por `GetTokenInformation(TokenElevation)` sobre el token del proceso. Route: inline. Commit C1.
-- **T2** → S3, S5 | `src/dns.rs`: `verify_target(&[Adapter], if_index, nombre_esperado) -> Result<&Adapter, String>`, pura y testeable, que revalida identidad antes de escribir. Route: inline. Commit C1.
-- **T3** → S3 | `src/gui.rs`: selección por `if_index` (`Option<u32>`) en vez de posición; desplegable y tabla sin mutar el filtro en vuelo. Route: inline. Commit C2.
-- **T4** → S4 | `src/gui.rs`: `in_flight: usize` + `busy()`; `catch_unwind` en el hilo con `Event::Failed` para que un panic nunca deje la UI colgada. Route: inline. Commit C2.
-- **T5** → S3 | `src/gui.rs`: el hilo de escritura re-consulta adaptadores y pasa por `verify_target` antes de `set_dns`/`reset_dns`. Route: inline. Commit C2.
-- **T6** → S5, S6 | Suite completa (`cargo test`), `cargo check --all-targets`, `cargo clippy`. Route: inline. Sin commit.
+- **T1** → S2, S5 | `src/dns.rs`: reemplazar `IsUserAnAdmin` por `GetTokenInformation(TokenElevation)` sobre el token del proceso. Route: inline. Commit C1. **Hecho** (C1).
+- **T2** → S3, S5 | `src/dns.rs`: `verify_target(&[Adapter], if_index, nombre_esperado) -> Result<&Adapter, String>`, pura y testeable, que revalida identidad antes de escribir. Route: inline. Commit C1. **Hecho** (C1).
+- **T3** → S3 | `src/gui.rs`: selección por `if_index` (`Option<u32>`) en vez de posición; desplegable y tabla sin mutar el filtro en vuelo. Route: inline. Commit C2. **Hecho** (C1, unidad consolidada).
+- **T4** → S4 | `src/gui.rs`: `in_flight: usize` + `busy()`; `catch_unwind` en el hilo con `Event::Failed` para que un panic nunca deje la UI colgada. Route: inline. Commit C2. **Hecho** (C1).
+- **T5** → S3 | `src/gui.rs`: el hilo de escritura re-consulta adaptadores y pasa por `verify_target` antes de `set_dns`/`reset_dns`. Route: inline. Commit C2. **Hecho** (C1).
+- **T6** → S5, S6 | Suite completa (`cargo test`), `cargo check --all-targets`, `cargo clippy`. Route: inline. Sin commit. **Hecho**: 12/12 tests, check y clippy sin warnings, GUI 6 s sin caerse, `show` exit 0, `reset`/`set` exit 1 con el mensaje amable.
 
 Fuera de alcance (pedido explícito de priorizar): #4 (`--if-index` en la CLI), #7-#15 (clasificación `Manual`, IPv6 en reset, ANSI, UTF-8 de consola, parpadeo de consola, timeouts) y #16 (cobertura de GUI/scripts PowerShell más allá de lo que agregan T1-T5).
 
@@ -29,3 +29,8 @@ Fuera de alcance (pedido explícito de priorizar): #4 (`--if-index` en la CLI), 
 - **L3** — Decisión de prioridad propuesta y aceptada: "#1 (elevación real), #2/#3 (escritura al adaptador equivocado), #5 (UI colgada), después el resto."
 - **L4** — Aprobación del usuario, verbatim: "si, aplica los cambios que priorizas"
 - **L5** — Clasificación: tarea **grande** por riesgo alto declarado (item 2 guard de permisos, item 4 concurrencia). Ruta: rama `fix/auditoria-prioridades`, tracking ODD, commits por unidad, verificación independiente con `Risk: item 2`.
+- **L6** — Evidencia de verificación: `cargo test --offline` → **12/12** ok (6 en `dns`, 5 en `gui`, 1 en `cli`; antes eran 5: 4 en `dns` + 1 en `cli`); `cargo check --all-targets` y `cargo clippy --all-targets` sin error ni warning; `git diff d513549 2c7f785 -- Cargo.toml Cargo.lock src/cli.rs` → 0 líneas, así que S5 se sostiene; `resolv show` exit 0; `resolv reset` y `resolv set 1.1.1.1` en shell no elevado → exit 1 con "Se requieren permisos de administrador..." sin llegar a PowerShell; GUI viva 6 s (`timeout` exit 124).
+- **L7** — Unidad consolidada en un solo commit `2c7f785` (276 inserciones, 34 borrados): el código de `gui.rs` depende de `verify_target`, así que un commit intermedio en `dns.rs` habría dejado `dead_code` y no era revisable por separado.
+- **L8** — Verificación independiente **no disponible**: los subagentes `gentle-ai-explore` y `gentle-ai-verify` fallan con error de autenticación del proveedor en esta sesión. `gentle-ai-verify` quedó admitido con `Risk: item 2` pero la ejecución falló igual. No se reintentó.
+- **L9** — Review nativo RDD: `assess` → `reviewDue: true` (`high_risk`), candidato `base-diff` d513549..2c7f785. `gentle_review_run` **bloqueado por configuración**: `review-risk` no tiene modelo asignado en el routing ("no model is configured for review-risk"). Lineage `review-f118de00d133b2b0`. Requiere que el usuario asigne modelos a `review-risk`, `review-resilience`, `review-reliability`; sin eso no hay review y no se entrega como revisado. `automatic_retry: false`.
+- **L10** — S6 sigue sin cubrir: el caso de token filtrado por UAC (miembro de Administradores sin elevar) necesita una sesión real de ese tipo. Lo verificado es que el guard no rompe, no cuelga y se niega correctamente en un shell no elevado.
