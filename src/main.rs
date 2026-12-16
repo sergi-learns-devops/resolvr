@@ -24,7 +24,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn error_box(msg: &str) {
-    unsafe { MessageBoxW(0, wide(msg).as_ptr(), wide("Resolv").as_ptr(), 0x10) };
+    unsafe { MessageBoxW(0, wide(msg).as_ptr(), wide("Resolvr").as_ptr(), 0x10) };
 }
 
 fn main() {

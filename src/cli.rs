@@ -2,7 +2,7 @@ use crate::dns::{self, Adapter};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "resolv", version, about = "Consulta y cambia los DNS de Windows. Sin argumentos abre la interfaz gráfica.")]
+#[command(name = "resolvr", version, about = "Consulta y cambia los DNS de Windows. Sin argumentos abre la interfaz gráfica.")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -257,6 +257,12 @@ mod tests {
         let e = select_target(&list, "Wi-Fi").unwrap_err();
         assert!(e.contains("varios"), "{e}");
         assert!(e.contains('7') && e.contains('9'), "{e}");
+    }
+
+    #[test]
+    fn nombre_de_la_cli_es_resolvr() {
+        use clap::CommandFactory;
+        assert_eq!(Cli::command().get_name(), "resolvr");
     }
 
     #[test]

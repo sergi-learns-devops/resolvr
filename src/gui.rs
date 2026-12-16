@@ -202,7 +202,7 @@ impl eframe::App for App {
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(Margin::same(16));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.heading("Resolv");
+                ui.heading("Resolvr");
                 ui.label(RichText::new("Configura los servidores DNS de tus adaptadores de red").color(p.text_2));
                 ui.add_space(4.0);
 
@@ -348,7 +348,7 @@ pub fn run() -> Result<(), String> {    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 720.0]),
         ..Default::default()
     };
-    eframe::run_native("Resolv", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    eframe::run_native("Resolvr", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
         .map_err(|e| e.to_string())
 }
 

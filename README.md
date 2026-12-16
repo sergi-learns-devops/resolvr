@@ -1,4 +1,4 @@
-# Resolv
+# Resolvr
 
 Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente los servidores DNS (primario y secundario) de tus adaptadores de red. Incluye interfaz gráfica y línea de comandos en un único ejecutable.
 
@@ -22,13 +22,13 @@ Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente 
 cargo build --release
 ```
 
-El ejecutable queda en `target\release\resolv.exe`.
+El ejecutable queda en `target\release\resolvr.exe`.
 
 ## Uso
 
 ### Interfaz gráfica
 
-Ejecuta `resolv.exe` sin argumentos. Elige el adaptador, escribe los DNS (o pulsa un perfil) y pulsa **Aplicar DNS**. Si no abriste la app como administrador, usa el botón **Reiniciar como administrador**.
+Ejecuta `resolvr.exe` sin argumentos. Elige el adaptador, escribe los DNS (o pulsa un perfil) y pulsa **Aplicar DNS**. Si no abriste la app como administrador, usa el botón **Reiniciar como administrador**.
 
 ### Terminal
 
@@ -36,23 +36,23 @@ Abre PowerShell **como administrador** para los comandos que modifican la config
 
 | Comando | Descripción |
 |---|---|
-| `resolv show` | Muestra los DNS de los adaptadores físicos activos |
-| `resolv show --all` | Incluye adaptadores virtuales y desconectados |
-| `resolv adapters` | Lista todos los adaptadores con estado, tipo, modo y DNS |
-| `resolv profiles` | Lista los perfiles predefinidos |
-| `resolv set <perfil>` | Aplica un perfil: `cloudflare`, `google` o `quad9` |
-| `resolv set <primario> [secundario]` | Aplica DNS manuales (IPv4) |
-| `resolv reset` | Restaura los DNS automáticos (DHCP) |
+| `resolvr show` | Muestra los DNS de los adaptadores físicos activos |
+| `resolvr show --all` | Incluye adaptadores virtuales y desconectados |
+| `resolvr adapters` | Lista todos los adaptadores con estado, tipo, modo y DNS |
+| `resolvr profiles` | Lista los perfiles predefinidos |
+| `resolvr set <perfil>` | Aplica un perfil: `cloudflare`, `google` o `quad9` |
+| `resolvr set <primario> [secundario]` | Aplica DNS manuales (IPv4) |
+| `resolvr reset` | Restaura los DNS automáticos (DHCP) |
 
 Todos los comandos que cambian la configuración aceptan `-i`/`--adapter` para elegir un adaptador concreto, por nombre o por índice de interfaz. Si hay dos adaptadores con el mismo nombre, el nombre se rechaza y hay que usar el índice. Sin `-i`, actúan sobre todos los adaptadores físicos activos.
 
 ### Ejemplos
 
 ```powershell
-resolv show
-resolv set cloudflare
-resolv set 1.1.1.1 1.0.0.1 -i "Wi-Fi"
-resolv reset -i "Ethernet"
+resolvr show
+resolvr set cloudflare
+resolvr set 1.1.1.1 1.0.0.1 -i "Wi-Fi"
+resolvr reset -i "Ethernet"
 ```
 
 ## Perfiles

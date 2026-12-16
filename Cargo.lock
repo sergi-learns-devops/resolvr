@@ -1621,7 +1621,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "resolv"
+name = "resolvr"
 version = "0.1.0"
 dependencies = [
  "clap",

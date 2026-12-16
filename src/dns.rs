@@ -302,9 +302,9 @@ pub fn set_dns(if_index: u32, primary: Ipv4Addr, secondary: Option<Ipv4Addr>) ->
         servers.push_str(&s.to_string());
     }
     powershell(
-        "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLV_IFINDEX) -ServerAddresses ($env:RESOLV_SERVERS -split ','); \
+        "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLVR_IFINDEX) -ServerAddresses ($env:RESOLVR_SERVERS -split ','); \
          Clear-DnsClientCache -ErrorAction SilentlyContinue",
-        &[("RESOLV_IFINDEX", &if_index.to_string()), ("RESOLV_SERVERS", &servers)],
+        &[("RESOLVR_IFINDEX", &if_index.to_string()), ("RESOLVR_SERVERS", &servers)],
     )
     .map(|_| ())
 }
@@ -312,9 +312,9 @@ pub fn set_dns(if_index: u32, primary: Ipv4Addr, secondary: Option<Ipv4Addr>) ->
 pub fn reset_dns(if_index: u32) -> Result<(), String> {
     require_admin()?;
     powershell(
-        "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLV_IFINDEX) -ResetServerAddresses; \
+        "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLVR_IFINDEX) -ResetServerAddresses; \
          Clear-DnsClientCache -ErrorAction SilentlyContinue",
-        &[("RESOLV_IFINDEX", &if_index.to_string())],
+        &[("RESOLVR_IFINDEX", &if_index.to_string())],
     )
     .map(|_| ())
 }
