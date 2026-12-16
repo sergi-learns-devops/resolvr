@@ -1,8 +1,12 @@
 # Resolvr
 
+**Español** | [Català](README.ca.md) | [English](README.en.md)
+
 Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente los servidores DNS (primario y secundario) de tus adaptadores de red. Incluye interfaz gráfica y línea de comandos en un único ejecutable.
 
-![Interfaz gráfica de Resolvr](docs/screenshot.png)
+<p align="center">
+  <img src="docs/screenshot.png" alt="Interfaz gráfica de Resolvr">
+</p>
 
 ## Características
 
