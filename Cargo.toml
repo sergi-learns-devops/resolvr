@@ -1,6 +1,6 @@
 [package]
 name = "resolvr"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Consulta y cambia los servidores DNS de Windows desde una interfaz gráfica o la línea de comandos."
 authors = ["Sergi Serra"]
