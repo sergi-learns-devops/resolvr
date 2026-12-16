@@ -1,7 +1,11 @@
 use crate::dns::{self, Adapter};
 use crate::theme;
 use eframe::egui::{self, Margin, RichText};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+
+const ICON_RGBA: &[u8] = include_bytes!("../assets/resolvr.rgba");
+const ICON_SIZE: u32 = 64;
 
 /// Resultado de una operación en segundo plano.
 enum Event {
@@ -344,8 +348,15 @@ impl eframe::App for App {
     }
 }
 
-pub fn run() -> Result<(), String> {    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 720.0]),
+pub fn run() -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([640.0, 720.0])
+            .with_icon(Arc::new(egui::IconData {
+                rgba: ICON_RGBA.to_vec(),
+                width: ICON_SIZE,
+                height: ICON_SIZE,
+            })),
         ..Default::default()
     };
     eframe::run_native("Resolvr", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
@@ -386,6 +397,15 @@ mod tests {
             Event::Applied(Ok(()), m) => assert_eq!(m, "ok"),
             _ => panic!("se esperaba Event::Applied(Ok)"),
         }
+    }
+
+    #[test]
+    fn el_icono_embebido_mide_lo_que_declara() {
+        assert_eq!(
+            ICON_RGBA.len(),
+            (ICON_SIZE * ICON_SIZE * 4) as usize,
+            "assets/resolvr.rgba debe ser RGBA de ICON_SIZE x ICON_SIZE"
+        );
     }
 
     #[test]

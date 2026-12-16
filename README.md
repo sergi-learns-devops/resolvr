@@ -10,6 +10,12 @@ Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente 
 - Lista todos los adaptadores del equipo (Wi-Fi, Ethernet, virtuales…).
 - Interfaz gráfica con tema claro/oscuro que sigue al de Windows.
 
+## Descargar
+
+Descarga el último ejecutable desde [Releases](https://github.com/sergi-learns-devops/resolvr/releases) (`resolvr-windows-x64.zip`), descomprímelo y ejecuta `resolvr.exe`. No requiere instalación.
+
+> Al no estar firmado, Windows SmartScreen puede avisar de un editor desconocido: elige "Más información" → "Ejecutar de todas formas".
+
 ## Requisitos
 
 - Windows 10 u 11.
@@ -74,3 +80,7 @@ resolvr reset -i "Ethernet"
 ```powershell
 cargo test
 ```
+
+## Licencia
+
+MIT. Consulta [LICENSE](LICENSE).
