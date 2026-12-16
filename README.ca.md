@@ -79,6 +79,7 @@ resolvr reset -i "Ethernet"
 
 - Només es gestionen DNS IPv4. `reset` torna l'adaptador a automàtic, cosa que també esborra els DNS IPv6 manuals que tingués.
 - Es rebutgen adreces no vàlides com a DNS (`0.0.0.0`, broadcast, multicast, reservades i link-local `169.254.0.0/16`) i que el secundari sigui igual al primari. El loopback (`127.0.0.1`) s'accepta a propòsit, per a un resolutor local.
+- L'idioma de la interfície segueix el de Windows: espanyol si Windows està en espanyol i anglès per a qualsevol altre idioma. Es pot forçar amb la variable d'entorn `RESOLVR_LANG=es` o `RESOLVR_LANG=en`.
 - Internament fa servir PowerShell del sistema (ruta absoluta de System32).
 
 ## Tests

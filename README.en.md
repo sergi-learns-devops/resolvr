@@ -5,7 +5,7 @@
 A Windows application written in Rust to easily view and change the DNS servers (primary and secondary) of your network adapters. It includes a graphical interface and a command line in a single executable.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Resolvr graphical interface">
+  <img src="docs/screenshot-en.png" alt="Resolvr graphical interface">
 </p>
 
 ## Features
@@ -79,6 +79,7 @@ resolvr reset -i "Ethernet"
 
 - Only IPv4 DNS is managed. `reset` returns the adapter to automatic, which also clears any manual IPv6 DNS it had.
 - Invalid DNS addresses are rejected (`0.0.0.0`, broadcast, multicast, reserved and link-local `169.254.0.0/16`), as well as a secondary equal to the primary. Loopback (`127.0.0.1`) is accepted on purpose, for a local resolver.
+- The interface language follows Windows: Spanish if Windows is in Spanish and English for any other language. It can be forced with the environment variable `RESOLVR_LANG=es` or `RESOLVR_LANG=en`.
 - Internally it uses the system PowerShell (absolute path in System32).
 
 ## Tests

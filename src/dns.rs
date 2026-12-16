@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::i18n::{self, Strings};
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PS_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ERR_LEN: usize = 300;
@@ -77,11 +79,11 @@ impl Adapter {
     pub fn is_up(&self) -> bool {
         self.status.eq_ignore_ascii_case("Up")
     }
-    pub fn kind_label(&self) -> &'static str {
-        if self.hardware { "Físico" } else { "Virtual" }
+    pub fn kind_label(&self, t: &Strings) -> &'static str {
+        if self.hardware { t.kind_physical } else { t.kind_virtual }
     }
-    pub fn mode_label(&self) -> &'static str {
-        if self.manual { "Manual" } else { "Automático (DHCP)" }
+    pub fn mode_label(&self, t: &Strings) -> &'static str {
+        if self.manual { t.mode_manual } else { t.mode_auto }
     }
 }
 
@@ -108,20 +110,24 @@ pub fn fonts_dir() -> Option<PathBuf> {
     system_dir().ok()?.parent().map(|w| w.join("Fonts"))
 }
 
-fn system_dir() -> Result<PathBuf, String> {
+fn system_dir_with(t: &Strings) -> Result<PathBuf, String> {
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
-        return Err("No se pudo obtener el directorio del sistema".into());
+        return Err(t.system_dir_failed.into());
     }
     Ok(PathBuf::from(OsString::from_wide(&buf[..n])))
 }
 
+fn system_dir() -> Result<PathBuf, String> {
+    system_dir_with(i18n::lang().strings())
+}
+
 /// Mensaje de error acotado y en una sola línea.
-fn sanitize(msg: &str) -> String {
+fn sanitize_with(msg: &str, t: &Strings) -> String {
     let one_line = msg.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.is_empty() {
-        return "Error desconocido de PowerShell".into();
+        return t.unknown_ps_error.into();
     }
     let mut s: String = one_line.chars().take(MAX_ERR_LEN).collect();
     if one_line.chars().count() > MAX_ERR_LEN {
@@ -130,9 +136,15 @@ fn sanitize(msg: &str) -> String {
     s
 }
 
-fn powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
-    let sys = system_dir()?;
-    let win = sys.parent().ok_or("Ruta de sistema inválida")?.to_path_buf();
+/// Solo para pruebas: los puntos de entrada reales pasan la tabla explícita.
+#[cfg(test)]
+fn sanitize(msg: &str) -> String {
+    sanitize_with(msg, i18n::lang().strings())
+}
+
+fn powershell_with(script: &str, envs: &[(&str, &str)], t: &Strings) -> Result<String, String> {
+    let sys = system_dir_with(t)?;
+    let win = sys.parent().ok_or_else(|| t.invalid_system_path.to_string())?.to_path_buf();
     let ps_dir = sys.join("WindowsPowerShell").join("v1.0");
     let full = format!(
         "$ErrorActionPreference='Stop'; try {{ [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
@@ -160,9 +172,9 @@ fn powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
         cmd.env(k, v);
     }
 
-    let mut child = cmd.spawn().map_err(|e| format!("No se pudo ejecutar PowerShell: {e}"))?;
-    let mut so = child.stdout.take().ok_or("Sin stdout")?;
-    let mut se = child.stderr.take().ok_or("Sin stderr")?;
+    let mut child = cmd.spawn().map_err(|e| i18n::fmt(t.ps_spawn_failed, &[&e.to_string()]))?;
+    let mut so = child.stdout.take().ok_or_else(|| t.ps_no_stdout.to_string())?;
+    let mut se = child.stderr.take().ok_or_else(|| t.ps_no_stderr.to_string())?;
     let h_out = std::thread::spawn(move || {
         let mut b = Vec::new();
         let _ = so.read_to_end(&mut b);
@@ -181,10 +193,10 @@ fn powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
             Ok(None) if start.elapsed() > PS_TIMEOUT => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("PowerShell tardó demasiado y se canceló".into());
+                return Err(t.ps_timeout.into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(e) => return Err(format!("Error esperando a PowerShell: {e}")),
+            Err(e) => return Err(i18n::fmt(t.ps_wait_failed, &[&e.to_string()])),
         }
     };
     let out = h_out.join().unwrap_or_default();
@@ -192,16 +204,24 @@ fn powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
     if status.success() {
         Ok(String::from_utf8_lossy(&out).into_owned())
     } else {
-        Err(sanitize(&String::from_utf8_lossy(&err)))
+        Err(sanitize_with(&String::from_utf8_lossy(&err), t))
     }
 }
 
-pub fn parse_adapters(json: &str) -> Result<Vec<Adapter>, String> {
-    let t = json.trim().trim_start_matches('\u{feff}');
-    if t.is_empty() {
+fn powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
+    powershell_with(script, envs, i18n::lang().strings())
+}
+
+pub fn parse_adapters_with(json: &str, t: &Strings) -> Result<Vec<Adapter>, String> {
+    let t_json = json.trim().trim_start_matches('\u{feff}');
+    if t_json.is_empty() {
         return Ok(vec![]);
     }
-    serde_json::from_str(t).map_err(|e| format!("Respuesta inesperada: {e}"))
+    serde_json::from_str(t_json).map_err(|e| i18n::fmt(t.unexpected_response, &[&e.to_string()]))
+}
+
+pub fn parse_adapters(json: &str) -> Result<Vec<Adapter>, String> {
+    parse_adapters_with(json, i18n::lang().strings())
 }
 
 pub fn list_adapters() -> Result<Vec<Adapter>, String> {
@@ -255,66 +275,73 @@ pub fn is_admin() -> bool {
 /// PowerShell aplica el cambio pueden pasar segundos, y el mismo índice puede
 /// pasar a pertenecer a otro adaptador (USB desconectado, VPN caída, etc.).
 /// Escribir sin revalidar deja el DNS nuevo en el adaptador equivocado.
-pub fn verify_target<'a>(list: &'a [Adapter], if_index: u32, expected_name: &str) -> Result<&'a Adapter, String> {
+pub fn verify_target_with<'a>(list: &'a [Adapter], if_index: u32, expected_name: &str, t: &Strings) -> Result<&'a Adapter, String> {
     match list.iter().find(|a| a.if_index == if_index) {
-        None => Err(format!(
-            "El adaptador '{expected_name}' ya no está disponible; actualiza la lista y reintenta."
-        )),
+        None => Err(i18n::fmt(t.target_gone, &[expected_name])),
         Some(a) if a.name == expected_name => Ok(a),
-        Some(a) => Err(format!(
-            "El índice {if_index} ahora corresponde a '{}', no a '{expected_name}'; no se aplicó ningún cambio.",
-            a.name
+        Some(a) => Err(i18n::fmt(
+            t.target_recycled,
+            &[&if_index.to_string(), &a.name, expected_name],
         )),
     }
 }
 
+pub fn verify_target<'a>(list: &'a [Adapter], if_index: u32, expected_name: &str) -> Result<&'a Adapter, String> {
+    verify_target_with(list, if_index, expected_name, i18n::lang().strings())
+}
+
 /// Valida una IPv4 usable como servidor DNS.
-pub fn parse_ip(s: &str) -> Result<Ipv4Addr, String> {
-    let ip: Ipv4Addr = s
-        .trim()
-        .parse()
-        .map_err(|_| format!("'{}' no es una IPv4 válida", s.trim()))?;
+pub fn parse_ip_with(s: &str, t: &Strings) -> Result<Ipv4Addr, String> {
+    let ip: Ipv4Addr = s.trim().parse().map_err(|_| i18n::fmt(t.invalid_ipv4, &[s.trim()]))?;
     let o = ip.octets();
     // 0.0.0.0, broadcast, multicast, 240/4 reservado y link-local APIPA.
     // El loopback se permite a propósito: un resolver local escucha en 127.0.0.1.
     if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || o[0] >= 240 || (o[0] == 169 && o[1] == 254) {
-        return Err(format!("'{ip}' no es utilizable como servidor DNS"));
+        return Err(i18n::fmt(t.unusable_dns_ip, &[&ip.to_string()]));
     }
     Ok(ip)
 }
 
-pub fn require_admin() -> Result<(), String> {
+/// Solo para pruebas: los puntos de entrada reales pasan la tabla explícita.
+#[cfg(test)]
+pub fn parse_ip(s: &str) -> Result<Ipv4Addr, String> {
+    parse_ip_with(s, i18n::lang().strings())
+}
+
+pub fn require_admin_with(t: &Strings) -> Result<(), String> {
     if is_admin() {
         Ok(())
     } else {
-        Err("Se requieren permisos de administrador. Ejecuta la aplicación como administrador.".into())
+        Err(t.require_admin.into())
     }
 }
 
-pub fn set_dns(if_index: u32, primary: Ipv4Addr, secondary: Option<Ipv4Addr>) -> Result<(), String> {
-    require_admin()?;
+pub fn set_dns_with(if_index: u32, primary: Ipv4Addr, secondary: Option<Ipv4Addr>, t: &Strings) -> Result<(), String> {
+    require_admin_with(t)?;
     let mut servers = primary.to_string();
     if let Some(s) = secondary {
         if s == primary {
-            return Err("El DNS secundario no puede ser igual al primario".into());
+            return Err(t.secondary_equals_primary.into());
         }
         servers.push(',');
         servers.push_str(&s.to_string());
     }
-    powershell(
+    powershell_with(
         "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLVR_IFINDEX) -ServerAddresses ($env:RESOLVR_SERVERS -split ','); \
          Clear-DnsClientCache -ErrorAction SilentlyContinue",
         &[("RESOLVR_IFINDEX", &if_index.to_string()), ("RESOLVR_SERVERS", &servers)],
+        t,
     )
     .map(|_| ())
 }
 
-pub fn reset_dns(if_index: u32) -> Result<(), String> {
-    require_admin()?;
-    powershell(
+pub fn reset_dns_with(if_index: u32, t: &Strings) -> Result<(), String> {
+    require_admin_with(t)?;
+    powershell_with(
         "Set-DnsClientServerAddress -InterfaceIndex ([uint32]$env:RESOLVR_IFINDEX) -ResetServerAddresses; \
          Clear-DnsClientCache -ErrorAction SilentlyContinue",
         &[("RESOLVR_IFINDEX", &if_index.to_string())],
+        t,
     )
     .map(|_| ())
 }
@@ -324,7 +351,7 @@ fn wide(s: &OsStr) -> Vec<u16> {
 }
 
 /// Relanza este ejecutable con elevación (UAC) sin pasar por PowerShell.
-pub fn relaunch_as_admin() -> Result<(), String> {
+pub fn relaunch_as_admin_with(t: &Strings) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let verb = wide(OsStr::new("runas"));
     let file = wide(exe.as_os_str());
@@ -332,7 +359,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     if r > 32 {
         Ok(())
     } else {
-        Err("Elevación cancelada o denegada".into())
+        Err(t.relaunch_denied.into())
     }
 }
 
@@ -398,18 +425,45 @@ mod tests {
 
     #[test]
     fn verify_target_revalida_identidad() {
+        use crate::i18n;
         let list = vec![adapter("Wi-Fi", 7), adapter("Ethernet", 9)];
-        assert_eq!(verify_target(&list, 7, "Wi-Fi").unwrap().name, "Wi-Fi");
+        assert_eq!(verify_target_with(&list, 7, "Wi-Fi", &i18n::ES).unwrap().name, "Wi-Fi");
 
         // El adaptador desapareció entre la lectura y la escritura.
-        let e = verify_target(&list, 11, "Wi-Fi").unwrap_err();
+        let e = verify_target_with(&list, 11, "Wi-Fi", &i18n::ES).unwrap_err();
         assert!(e.contains("ya no está disponible"), "{e}");
 
         // El índice fue reciclado por otro adaptador.
-        let e = verify_target(&list, 7, "Ethernet").unwrap_err();
+        let e = verify_target_with(&list, 7, "Ethernet", &i18n::ES).unwrap_err();
         assert!(e.contains("Ethernet") && e.contains("no se aplicó ningún cambio"), "{e}");
 
-        assert!(verify_target(&[], 7, "Wi-Fi").is_err());
+        assert!(verify_target_with(&[], 7, "Wi-Fi", &i18n::ES).is_err());
+    }
+
+    #[test]
+    fn mensajes_dns_en_ambos_idiomas() {
+        use crate::i18n;
+        // Español (comportamiento de hoy) y english en el mismo recorrido.
+        assert!(parse_ip_with("1.1.1", &i18n::ES).unwrap_err().contains("no es una IPv4 válida"));
+        assert!(parse_ip_with("1.1.1", &i18n::EN).unwrap_err().contains("is not a valid IPv4 address"));
+        assert!(parse_ip_with("0.0.0.0", &i18n::EN).unwrap_err().contains("not usable as a DNS server"));
+        let e = verify_target_with(&[], 7, "Wi-Fi", &i18n::EN).unwrap_err();
+        assert!(e.contains("no longer available"), "{e}");
+        assert_eq!(sanitize_with("", &i18n::ES), "Error desconocido de PowerShell");
+        assert_eq!(sanitize_with("", &i18n::EN), "Unknown PowerShell error");
+    }
+
+    #[test]
+    fn require_admin_avisa_en_ambos_idiomas() {
+        use crate::i18n;
+        let es = require_admin_with(&i18n::ES);
+        let en = require_admin_with(&i18n::EN);
+        if is_admin() {
+            assert!(es.is_ok() && en.is_ok());
+        } else {
+            assert!(es.unwrap_err().contains("administrador"));
+            assert!(en.unwrap_err().contains("administrator"));
+        }
     }
 
     #[test]

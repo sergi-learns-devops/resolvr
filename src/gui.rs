@@ -1,4 +1,5 @@
 use crate::dns::{self, Adapter};
+use crate::i18n::{self, Strings};
 use crate::theme;
 use eframe::egui::{self, Margin, RichText};
 use std::sync::Arc;
@@ -39,6 +40,8 @@ struct App {
     message: Option<(bool, String)>, // (es_error, texto)
     tx: Sender<Event>,
     rx: Receiver<Event>,
+    /// Cadenas del idioma detectado al arrancar.
+    t: &'static Strings,
 }
 
 impl App {
@@ -56,6 +59,7 @@ impl App {
             message: None,
             tx,
             rx,
+            t: i18n::lang().strings(),
         };
         app.refresh(ctx);
         app
@@ -63,10 +67,11 @@ impl App {
 
     fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Event + Send + 'static) {
         self.in_flight += 1;
+        let t = self.t;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(run_guarded(job));
+            let _ = tx.send(run_guarded(job, t));
             ctx.request_repaint();
         });
     }
@@ -85,18 +90,19 @@ impl App {
     }
 
     fn apply_custom(&mut self, ctx: &egui::Context) {
+        let t = self.t;
         let Some(a) = self.current().cloned() else {
-            self.message = Some((true, "Elige un adaptador antes de aplicar DNS.".into()));
+            self.message = Some((true, t.choose_adapter_apply.into()));
             return;
         };
         if self.primary.trim().is_empty() {
-            self.message = Some((true, "Introduce un DNS primario.".into()));
+            self.message = Some((true, t.enter_primary.into()));
             return;
         }
-        let parsed = dns::parse_ip(&self.primary).and_then(|p| {
-            let s = if self.secondary.trim().is_empty() { None } else { Some(dns::parse_ip(&self.secondary)?) };
+        let parsed = dns::parse_ip_with(&self.primary, t).and_then(|p| {
+            let s = if self.secondary.trim().is_empty() { None } else { Some(dns::parse_ip_with(&self.secondary, t)?) };
             if s == Some(p) {
-                return Err("El DNS secundario no puede ser igual al primario".to_string());
+                return Err(t.secondary_equals_primary.to_string());
             }
             Ok((p, s))
         });
@@ -105,8 +111,8 @@ impl App {
                 self.message = None;
                 let (idx, name) = (a.if_index, a.name);
                 self.spawn(ctx, move || {
-                    let ok = format!("DNS actualizados en '{name}'.");
-                    Event::Applied(apply_verified(idx, &name, |i| dns::set_dns(i, p, s)), ok)
+                    let ok = i18n::fmt(t.set_ok, &[&name]);
+                    Event::Applied(apply_verified(idx, &name, |i| dns::set_dns_with(i, p, s, t)), ok)
                 });
             }
             Err(e) => self.message = Some((true, e)),
@@ -114,15 +120,16 @@ impl App {
     }
 
     fn apply_default(&mut self, ctx: &egui::Context) {
+        let t = self.t;
         let Some(a) = self.current().cloned() else {
-            self.message = Some((true, "Elige un adaptador antes de restaurar.".into()));
+            self.message = Some((true, t.choose_adapter_reset.into()));
             return;
         };
         self.message = None;
         let (idx, name) = (a.if_index, a.name);
         self.spawn(ctx, move || {
-            let ok = format!("DNS restaurados a automático en '{name}'.");
-            Event::Applied(apply_verified(idx, &name, dns::reset_dns), ok)
+            let ok = i18n::fmt(t.reset_ok, &[&name]);
+            Event::Applied(apply_verified(idx, &name, |i| dns::reset_dns_with(i, t)), ok)
         });
     }
 
@@ -143,7 +150,7 @@ impl App {
                         Some((false, ok)) => format!("{ok} "),
                         _ => String::new(),
                     };
-                    self.message = Some((true, format!("{prefix}No se pudo cargar la lista de adaptadores: {e}")));
+                    self.message = Some((true, format!("{prefix}{}", i18n::fmt(self.t.load_failed, &[&e]))));
                 }
                 Event::Applied(Ok(()), ok) => {
                     self.message = Some((false, ok));
@@ -163,10 +170,10 @@ impl App {
 /// Sin esto, un pánico dejaría `in_flight` incrementado para siempre: la
 /// interfaz quedaría con todos los controles deshabilitados y el spinner
 /// girando, sin forma de recuperarse salvo cerrar la aplicación.
-fn run_guarded(job: impl FnOnce() -> Event) -> Event {
+fn run_guarded(job: impl FnOnce() -> Event, t: &'static Strings) -> Event {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
         Ok(ev) => ev,
-        Err(_) => Event::Failed("La operación falló inesperadamente. Actualiza la lista y reintenta.".into()),
+        Err(_) => Event::Failed(t.unexpected_failure.into()),
     }
 }
 
@@ -202,24 +209,25 @@ impl eframe::App for App {
         self.drain_events(&ctx);
         let mut action: Option<Action> = None;
         let p = theme::palette(ui);
+        let t = self.t;
 
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(Margin::same(16));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.heading("Resolvr");
-                ui.label(RichText::new("Configura los servidores DNS de tus adaptadores de red").color(p.text_2));
+                ui.label(RichText::new(t.subtitle).color(p.text_2));
                 ui.add_space(4.0);
 
                 if !self.admin {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Sin permisos de administrador: no se podrán aplicar cambios.").color(p.warn));
-                        if ui.add_enabled(!self.busy(), egui::Button::new("Reiniciar como administrador")).clicked() {
+                        ui.label(RichText::new(t.admin_warn).color(p.warn));
+                        if ui.add_enabled(!self.busy(), egui::Button::new(t.btn_relaunch_admin)).clicked() {
                             action = Some(Action::Relaunch);
                         }
                     });
                 }
 
-                theme::card(ui, "Adaptador de red", |ui| {
+                theme::card(ui, t.card_adapter, |ui| {
                     ui.horizontal(|ui| {
                         let label = self.current().map(|a| a.name.clone()).unwrap_or_else(|| "—".into());
                         let show_all = self.show_all;
@@ -231,13 +239,13 @@ impl eframe::App for App {
                         egui::ComboBox::from_id_salt("adapter").selected_text(label).show_ui(ui, |ui| {
                             for a in &self.adapters {
                                 if show_all || (a.is_up() && a.hardware) || Some(a.if_index) == chosen {
-                                    ui.selectable_value(&mut pick, Some(a.if_index), format!("{} [{}, {}]", a.name, a.status, a.kind_label()));
+                                    ui.selectable_value(&mut pick, Some(a.if_index), format!("{} [{}, {}]", a.name, a.status, a.kind_label(t)));
                                 }
                             }
                         });
                         self.selected = pick;
-                        ui.checkbox(&mut self.show_all, "Mostrar todos");
-                        if ui.add_enabled(!self.busy(), egui::Button::new("Actualizar")).clicked() {
+                        ui.checkbox(&mut self.show_all, t.checkbox_show_all);
+                        if ui.add_enabled(!self.busy(), egui::Button::new(t.btn_refresh)).clicked() {
                             action = Some(Action::Refresh);
                         }
                         if self.busy() {
@@ -245,31 +253,31 @@ impl eframe::App for App {
                         }
                     });
                     if let Some(a) = self.current() {
-                        ui.label(RichText::new(format!("{} · {} · {}", a.description, a.kind_label(), a.status)).size(12.0).color(p.text_muted));
+                        ui.label(RichText::new(format!("{} · {} · {}", a.description, a.kind_label(t), a.status)).size(12.0).color(p.text_muted));
                     }
                 });
 
-                theme::card(ui, "Configuración actual", |ui| {
+                theme::card(ui, t.card_current, |ui| {
                     if let Some(a) = self.current() {
                         egui::Grid::new("current").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                            ui.label(RichText::new("Modo").color(p.text_2));
-                            ui.label(a.mode_label());
+                            ui.label(RichText::new(t.lbl_mode).color(p.text_2));
+                            ui.label(a.mode_label(t));
                             ui.end_row();
-                            ui.label(RichText::new("DNS primario").color(p.text_2));
+                            ui.label(RichText::new(t.lbl_dns_primary).color(p.text_2));
                             ui.label(RichText::new(a.dns.first().map(String::as_str).unwrap_or("—")).monospace());
                             ui.end_row();
-                            ui.label(RichText::new("DNS secundario").color(p.text_2));
+                            ui.label(RichText::new(t.lbl_dns_secondary).color(p.text_2));
                             ui.label(RichText::new(a.dns.get(1).map(String::as_str).unwrap_or("—")).monospace());
                             ui.end_row();
                         });
                     } else {
-                        ui.label(RichText::new("No hay ningún adaptador seleccionado.").color(p.text_muted));
+                        ui.label(RichText::new(t.no_adapter_selected).color(p.text_muted));
                     }
                 });
 
-                theme::card(ui, "Nueva configuración", |ui| {
+                theme::card(ui, t.card_new, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Perfiles").color(p.text_2));
+                        ui.label(RichText::new(t.lbl_profiles).color(p.text_2));
                         for pr in dns::PROFILES {
                             if ui.button(pr.label).clicked() {
                                 self.primary = pr.primary.into();
@@ -278,43 +286,39 @@ impl eframe::App for App {
                         }
                     });
                     egui::Grid::new("new").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                        ui.label(RichText::new("DNS primario").color(p.text_2));
+                        ui.label(RichText::new(t.lbl_dns_primary).color(p.text_2));
                         ui.add(egui::TextEdit::singleline(&mut self.primary).font(egui::TextStyle::Monospace).desired_width(240.0));
                         ui.end_row();
-                        ui.label(RichText::new("DNS secundario").color(p.text_2));
+                        ui.label(RichText::new(t.lbl_dns_secondary).color(p.text_2));
                         ui.add(egui::TextEdit::singleline(&mut self.secondary).font(egui::TextStyle::Monospace).desired_width(240.0));
                         ui.end_row();
                     });
                     let can_apply = self.admin && !self.busy() && !self.adapters.is_empty();
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(can_apply, |ui| {
-                            if ui.button("Aplicar DNS").clicked() {
+                            if ui.button(t.btn_apply).clicked() {
                                 action = Some(Action::ApplyCustom);
                             }
-                            if ui.button("Restaurar por defecto (DHCP)").clicked() {
+                            if ui.button(t.btn_reset).clicked() {
                                 action = Some(Action::ApplyDefault);
                             }
                         });
                         if !self.admin {
-                            ui.label(RichText::new("(requiere administrador)").color(p.text_muted));
+                            ui.label(RichText::new(t.requires_admin).color(p.text_muted));
                         }
                     });
                     // Restaurar usa -ResetServerAddresses sin -AddressFamily: borra
                     // también los DNS IPv6 manuales, y conviene decirlo antes.
-                    ui.label(
-                        RichText::new("Restaurar también borra los DNS IPv6 manuales del adaptador.")
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
+                    ui.label(RichText::new(t.ipv6_note).size(11.0).color(p.text_muted));
                     if let Some((is_err, text)) = &self.message {
                         let color = if *is_err { p.err } else { p.ok };
                         ui.label(RichText::new(text).color(color));
                     }
                 });
 
-                theme::card(ui, "Todos los adaptadores", |ui| {
+                theme::card(ui, t.card_all, |ui| {
                     egui::Grid::new("all").striped(true).spacing([20.0, 8.0]).show(ui, |ui| {
-                        for h in ["Nombre", "Estado", "Tipo", "Modo", "DNS"] {
+                        for h in [t.h_name, t.h_status, t.h_kind, t.h_mode, t.h_dns] {
                             ui.label(RichText::new(h).font(egui::FontId::new(13.0, theme::semibold())).color(p.text_2));
                         }
                         ui.end_row();
@@ -325,8 +329,8 @@ impl eframe::App for App {
                                 pick = Some(a.if_index);
                             }
                             ui.label(&a.status);
-                            ui.label(a.kind_label());
-                            ui.label(a.mode_label());
+                            ui.label(a.kind_label(t));
+                            ui.label(a.mode_label(t));
                             ui.label(RichText::new(a.dns.join(", ")).monospace());
                             ui.end_row();
                         }
@@ -342,7 +346,10 @@ impl eframe::App for App {
             Some(Action::Refresh) => self.refresh(&ctx),
             Some(Action::ApplyCustom) => self.apply_custom(&ctx),
             Some(Action::ApplyDefault) => self.apply_default(&ctx),
-            Some(Action::Relaunch) => self.spawn(&ctx, || Event::Relaunched(dns::relaunch_as_admin())),
+            Some(Action::Relaunch) => {
+                let t = self.t;
+                self.spawn(&ctx, move || Event::Relaunched(dns::relaunch_as_admin_with(t)))
+            }
             None => {}
         }
     }
@@ -381,9 +388,10 @@ mod tests {
 
     #[test]
     fn run_guarded_convierte_un_panico_en_evento_de_error() {
+        use crate::i18n;
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let ev = run_guarded(|| panic!("falla simulada"));
+        let ev = run_guarded(|| panic!("falla simulada"), &i18n::ES);
         std::panic::set_hook(prev);
         match ev {
             Event::Failed(m) => assert!(m.contains("falló inesperadamente"), "{m}"),
@@ -392,8 +400,22 @@ mod tests {
     }
 
     #[test]
+    fn run_guarded_avisa_en_ingles_si_se_pide() {
+        use crate::i18n;
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let ev = run_guarded(|| panic!("falla simulada"), &i18n::EN);
+        std::panic::set_hook(prev);
+        match ev {
+            Event::Failed(m) => assert!(m.contains("failed unexpectedly"), "{m}"),
+            _ => panic!("se esperaba Event::Failed"),
+        }
+    }
+
+    #[test]
     fn run_guarded_devuelve_el_evento_normal() {
-        match run_guarded(|| Event::Applied(Ok(()), "ok".into())) {
+        use crate::i18n;
+        match run_guarded(|| Event::Applied(Ok(()), "ok".into()), &i18n::ES) {
             Event::Applied(Ok(()), m) => assert_eq!(m, "ok"),
             _ => panic!("se esperaba Event::Applied(Ok)"),
         }

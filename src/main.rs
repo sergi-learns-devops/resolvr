@@ -1,9 +1,9 @@
 mod cli;
 mod dns;
 mod gui;
+mod i18n;
 mod theme;
 
-use clap::Parser;
 use std::os::windows::ffi::OsStrExt;
 
 #[link(name = "kernel32")]
@@ -28,6 +28,7 @@ fn error_box(msg: &str) {
 }
 
 fn main() {
+    let t = i18n::lang().strings();
     // Evita el secuestro de DLL: solo se cargan bibliotecas dinámicas desde System32.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 
@@ -35,11 +36,11 @@ fn main() {
     if std::env::args_os().len() <= 1 {
         unsafe { FreeConsole() };
         if let Err(e) = gui::run() {
-            error_box(&format!("No se pudo iniciar la interfaz gráfica:\n{e}"));
+            error_box(&format!("{}\n{e}", t.gui_start_failed));
             std::process::exit(1);
         }
-    } else if let Err(e) = cli::run(cli::Cli::parse()) {
-        eprintln!("Error: {e}");
+    } else if let Err(e) = cli::run() {
+        eprintln!("{} {e}", t.error_prefix);
         std::process::exit(1);
     }
 }
