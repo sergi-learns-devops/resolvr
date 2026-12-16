@@ -2,6 +2,8 @@
 
 Aplicación para Windows, escrita en Rust, para consultar y cambiar fácilmente los servidores DNS (primario y secundario) de tus adaptadores de red. Incluye interfaz gráfica y línea de comandos en un único ejecutable.
 
+![Interfaz gráfica de Resolvr](docs/screenshot.png)
+
 ## Características
 
 - Muestra la configuración DNS actual de cada adaptador (manual o automática por DHCP).
